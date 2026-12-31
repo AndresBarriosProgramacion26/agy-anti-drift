@@ -977,6 +977,96 @@ class TestModesAndCliHelpers(WatchdogTestBase):
         self.assertEqual(report["total_events"], 4)
 
 
+class TestPathDiscovery(WatchdogTestBase):
+    def test_defaults_follow_home_changes_after_import(self) -> None:
+        home = self.tmp_path / "new_home"
+        env = self.base_env()
+        env.pop("AGY_ANTI_DRIFT_STATE_DIR", None)
+        env.pop("PLUGIN_DATA", None)
+        env.pop("XDG_STATE_HOME", None)
+        env.pop("XDG_CONFIG_HOME", None)
+        env.pop("XDG_CACHE_HOME", None)
+        env["HOME"] = str(self.tmp_path / "old_home")
+        script = (
+            "import os, sys, json; "
+            "sys.path.insert(0, sys.argv[1]); "
+            "import watchdog, statusline; "
+            "os.environ['HOME'] = sys.argv[2]; "
+            "print(json.dumps([watchdog.get_state_dir(), "
+            "statusline.get_state_dir(), statusline.get_log_dir()]))"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script, str(WATCHDOG_SCRIPT.parent), str(home)],
+            cwd=self.tmp_path, env=env, text=True, capture_output=True, check=True,
+        )
+        state = str(home / ".gemini/config/plugins/agy-anti-drift/data")
+        logs = str(home / ".gemini/antigravity-cli/log")
+        self.assertEqual(json.loads(proc.stdout), [state, state, logs])
+
+    def test_platform_candidates_and_overrides(self) -> None:
+        from scripts._paths import resolve_log_dir, resolve_state_dir
+
+        home = self.tmp_path / "home"
+        cases = [
+            ("linux", {"XDG_STATE_HOME": str(home / "state")},
+             home / "state/agy-anti-drift", home / "state/antigravity-cli/log"),
+            ("darwin", {},
+             home / "Library/Application Support/antigravity-cli/plugins/agy-anti-drift/data",
+             home / "Library/Logs/antigravity-cli"),
+            ("win32", {"LOCALAPPDATA": str(home / "local")},
+             home / "local/antigravity-cli/plugins/agy-anti-drift/data",
+             home / "local/antigravity-cli/log"),
+        ]
+        default_state = home / ".gemini/config/plugins/agy-anti-drift/data"
+        default_logs = home / ".gemini/antigravity-cli/log"
+        default_logs.mkdir(parents=True)
+        for platform, env, state, logs in cases:
+            with self.subTest(platform=platform):
+                self.assertEqual(resolve_state_dir(platform, env, home), str(default_state))
+                state.mkdir(parents=True)
+                logs.mkdir(parents=True)
+                (logs / "cli-test.log").touch()
+                self.assertEqual(resolve_state_dir(platform, env, home), str(state))
+                self.assertEqual(resolve_log_dir(platform, env, home), str(logs))
+                overrides = dict(env, PLUGIN_DATA=str(home / "plugin"))
+                self.assertEqual(resolve_state_dir(platform, overrides, home), str(home / "plugin"))
+                overrides.update(
+                    AGY_ANTI_DRIFT_STATE_DIR=str(home / "explicit"),
+                    AGY_ANTI_DRIFT_LOG_DIR=str(home / "logs"),
+                )
+                self.assertEqual(resolve_state_dir(platform, overrides, home), str(home / "explicit"))
+                self.assertEqual(resolve_log_dir(platform, overrides, home), str(home / "logs"))
+
+    def test_missing_candidates_and_windows_replace_retry(self) -> None:
+        from unittest.mock import patch
+        from scripts import watchdog
+        from scripts._paths import resolve_log_dir, resolve_state_dir
+
+        home = self.tmp_path / "missing"
+        self.assertEqual(
+            resolve_log_dir("win32", {}, home),
+            str(home / ".gemini/antigravity-cli/log"),
+        )
+        self.assertEqual(
+            resolve_state_dir("darwin", {}, home),
+            str(home / ".gemini/config/plugins/agy-anti-drift/data"),
+        )
+        target = self.state_dir / "session.json"
+        real_replace = os.replace
+        with patch.object(watchdog.sys, "platform", "win32"), \
+             patch.object(watchdog.os, "replace", side_effect=[PermissionError(), None]) as replace, \
+             patch.object(watchdog.time, "sleep"):
+            def replace_after_retry(src, dst):
+                if replace.call_count == 1:
+                    raise PermissionError()
+                return real_replace(src, dst)
+            replace.side_effect = replace_after_retry
+            watchdog.save_state(str(target), {"ok": True})
+            self.assertEqual(replace.call_count, 2)
+        self.assertEqual(json.loads(target.read_text()), {"ok": True})
+        self.assertEqual(list(self.state_dir.glob(".wd_*.tmp")), [])
+
+
 class TestStatusline(WatchdogTestBase):
     """Tests for scripts/statusline.py with synthetic cli-*.log and stdin JSON."""
 

@@ -29,9 +29,10 @@ if (
 import hashlib
 import re
 
-DEFAULT_STATE_DIR = os.path.join(
-    os.path.expanduser("~"), ".gemini", "config", "plugins", "agy-anti-drift", "data"
-)
+if __package__:
+    from ._paths import resolve_state_dir
+else:
+    from _paths import resolve_state_dir
 RECENT_CALLS_LIMIT = 20
 DEBOUNCE_MIN_NEW_TOOLS = 3
 TRANSCRIPT_TAIL_BYTES = 65536
@@ -115,13 +116,7 @@ def contribute_hints_enabled():
 
 
 def get_state_dir():
-    override = os.environ.get("AGY_ANTI_DRIFT_STATE_DIR", "").strip()
-    if override:
-        return os.path.expanduser(override)
-    plugin_data = os.environ.get("PLUGIN_DATA", "").strip()
-    if plugin_data:
-        return os.path.expanduser(plugin_data)
-    return DEFAULT_STATE_DIR
+    return resolve_state_dir()
 
 
 def get_thresholds():
@@ -197,7 +192,14 @@ def save_state(path, state):
         fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(payload)
-        os.replace(tmp_path, path)
+        for attempt in range(3):
+            try:
+                os.replace(tmp_path, path)
+                break
+            except PermissionError:
+                if sys.platform != "win32" or attempt == 2:
+                    raise
+                time.sleep(0.02)
     except Exception:
         try:
             os.unlink(tmp_path)

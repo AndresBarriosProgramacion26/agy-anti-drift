@@ -15,10 +15,10 @@ import re
 import sys
 import time
 
-DEFAULT_STATE_DIR = os.path.join(
-    os.path.expanduser("~"), ".gemini", "config", "plugins", "agy-anti-drift", "data"
-)
-DEFAULT_LOG_DIR = os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-cli", "log")
+if __package__:
+    from ._paths import resolve_log_dir, resolve_state_dir
+else:
+    from _paths import resolve_log_dir, resolve_state_dir
 LOG_TAIL_BYTES = 65536
 DEFAULT_LOG_WINDOW_SEC = 120.0
 
@@ -59,20 +59,11 @@ def _env_int(name, default):
 
 
 def get_state_dir():
-    override = os.environ.get("AGY_ANTI_DRIFT_STATE_DIR", "").strip()
-    if override:
-        return os.path.expanduser(override)
-    plugin_data = os.environ.get("PLUGIN_DATA", "").strip()
-    if plugin_data:
-        return os.path.expanduser(plugin_data)
-    return DEFAULT_STATE_DIR
+    return resolve_state_dir()
 
 
 def get_log_dir():
-    override = os.environ.get("AGY_ANTI_DRIFT_LOG_DIR", "").strip()
-    if override:
-        return os.path.expanduser(override)
-    return DEFAULT_LOG_DIR
+    return resolve_log_dir()
 
 
 def sanitize_conv_id(conv_id):
